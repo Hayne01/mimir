@@ -3,6 +3,8 @@
 package ruler
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -17,6 +19,20 @@ import (
 	"github.com/grafana/mimir/pkg/ruler/rulestore/bucketclient"
 	"github.com/grafana/mimir/pkg/storage/tsdb/bucketcache"
 )
+
+type debugCache struct {
+	cache.Cache
+}
+
+func (c debugCache) SetAsync(key string, value []byte, ttl time.Duration, opts ...cache.Option) {
+	fmt.Printf("SET %s\n", key)
+	c.Cache.SetAsync(key, value, ttl, opts...)
+}
+
+func (c debugCache) GetMulti(ctx context.Context, keys []string, opts ...cache.Option) map[string][]byte {
+	fmt.Printf("GET %v\n", keys)
+	return c.Cache.GetMulti(ctx, keys, opts...)
+}
 
 func TestIsNotTenantsDir(t *testing.T) {
 	for _, tc := range []struct {
@@ -36,7 +52,7 @@ func TestIsNotTenantsDir(t *testing.T) {
 func TestTenantListingBypassesCache(t *testing.T) {
 	mockCache := cache.NewInstrumentedMockCache()
 	cacheCfg := bucketcache.NewCachingBucketConfig()
-	cacheCfg.CacheIter("iter", mockCache, isNotTenantsDir, time.Hour, bucketcache.SnappyIterCodec{IterCodec: bucketcache.JSONIterCodec{}})
+	cacheCfg.CacheIter("iter", debugCache{mockCache}, isNotTenantsDir, time.Hour, bucketcache.SnappyIterCodec{IterCodec: bucketcache.JSONIterCodec{}})
 	cacheCfg.CacheGet("rule-group", mockCache, isRuleGroup, 1024*1024, time.Hour, time.Hour, time.Hour)
 
 	cachedBucket, err := bucketcache.NewCachingBucket("ruler", "ruler", objstore.NewInMemBucket(), cacheCfg, log.NewNopLogger(), prometheus.NewPedanticRegistry())
