@@ -30,8 +30,12 @@ func (c debugCache) SetAsync(key string, value []byte, ttl time.Duration, opts .
 }
 
 func (c debugCache) GetMulti(ctx context.Context, keys []string, opts ...cache.Option) map[string][]byte {
-	fmt.Printf("GET %v\n", keys)
-	return c.Cache.GetMulti(ctx, keys, opts...)
+	result := c.Cache.GetMulti(ctx, keys, opts...)
+	for key, value := range result {
+		fmt.Printf("GOT %s len=%d\n", key, len(value))
+	}
+	fmt.Printf("GET %v hits=%d\n", keys, len(result))
+	return result
 }
 
 func TestIsNotTenantsDir(t *testing.T) {
@@ -88,6 +92,7 @@ func TestTenantListingBypassesCache(t *testing.T) {
 	require.Equal(t, rulespb.RuleGroupList{{User: "tenant-1", Namespace: "namespace", Name: "group"}}, groups)
 	require.Equal(t, stores+1, mockCache.CountStoreCalls())
 	require.Equal(t, fetches+1, mockCache.CountFetchCalls())
+	fmt.Printf("DIRECT %v\n", mockCache.GetMulti(t.Context(), []string{"ruler:iter:rules/tenant-1/:recursive"}))
 
 	stores = mockCache.CountStoreCalls()
 	fetches = mockCache.CountFetchCalls()
