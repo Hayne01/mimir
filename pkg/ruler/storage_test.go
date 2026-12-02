@@ -4,7 +4,6 @@ package ruler
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -20,22 +19,14 @@ import (
 	"github.com/grafana/mimir/pkg/storage/tsdb/bucketcache"
 )
 
-type debugCache struct {
-	cache.Cache
+type countingBucket struct {
+	objstore.Bucket
+	iterations int
 }
 
-func (c debugCache) SetAsync(key string, value []byte, ttl time.Duration, opts ...cache.Option) {
-	fmt.Printf("SET %s\n", key)
-	c.Cache.SetAsync(key, value, ttl, opts...)
-}
-
-func (c debugCache) GetMulti(ctx context.Context, keys []string, opts ...cache.Option) map[string][]byte {
-	result := c.Cache.GetMulti(ctx, keys, opts...)
-	for key, value := range result {
-		fmt.Printf("GOT %s len=%d\n", key, len(value))
-	}
-	fmt.Printf("GET %v hits=%d\n", keys, len(result))
-	return result
+func (b *countingBucket) Iter(ctx context.Context, dir string, f func(string) error, options ...objstore.IterOption) error {
+	b.iterations++
+	return b.Bucket.Iter(ctx, dir, f, options...)
 }
 
 func TestIsNotTenantsDir(t *testing.T) {
@@ -55,11 +46,12 @@ func TestIsNotTenantsDir(t *testing.T) {
 
 func TestTenantListingBypassesCache(t *testing.T) {
 	mockCache := cache.NewInstrumentedMockCache()
+	baseBucket := &countingBucket{Bucket: objstore.NewInMemBucket()}
 	cacheCfg := bucketcache.NewCachingBucketConfig()
-	cacheCfg.CacheIter("iter", debugCache{mockCache}, isNotTenantsDir, time.Hour, bucketcache.SnappyIterCodec{IterCodec: bucketcache.JSONIterCodec{}})
+	cacheCfg.CacheIter("iter", mockCache, isNotTenantsDir, time.Hour, bucketcache.SnappyIterCodec{IterCodec: bucketcache.JSONIterCodec{}})
 	cacheCfg.CacheGet("rule-group", mockCache, isRuleGroup, 1024*1024, time.Hour, time.Hour, time.Hour)
 
-	cachedBucket, err := bucketcache.NewCachingBucket("ruler", "ruler", objstore.NewInMemBucket(), cacheCfg, log.NewNopLogger(), prometheus.NewPedanticRegistry())
+	cachedBucket, err := bucketcache.NewCachingBucket("ruler", "ruler", baseBucket, cacheCfg, log.NewNopLogger(), prometheus.NewPedanticRegistry())
 	require.NoError(t, err)
 	store := bucketclient.NewBucketRuleStore(cachedBucket, nil, log.NewNopLogger())
 
@@ -87,18 +79,21 @@ func TestTenantListingBypassesCache(t *testing.T) {
 
 	stores = mockCache.CountStoreCalls()
 	fetches = mockCache.CountFetchCalls()
+	iterations := baseBucket.iterations
 	groups, err := store.ListRuleGroupsForUserAndNamespace(t.Context(), "tenant-1", "")
 	require.NoError(t, err)
 	require.Equal(t, rulespb.RuleGroupList{{User: "tenant-1", Namespace: "namespace", Name: "group"}}, groups)
 	require.Equal(t, stores+1, mockCache.CountStoreCalls())
 	require.Equal(t, fetches+1, mockCache.CountFetchCalls())
-	fmt.Printf("DIRECT %v\n", mockCache.GetMulti(t.Context(), []string{"ruler:iter:rules/tenant-1/:recursive"}))
+	require.Equal(t, iterations+1, baseBucket.iterations)
 
 	stores = mockCache.CountStoreCalls()
 	fetches = mockCache.CountFetchCalls()
+	iterations = baseBucket.iterations
 	groups, err = store.ListRuleGroupsForUserAndNamespace(t.Context(), "tenant-1", "")
 	require.NoError(t, err)
 	require.Equal(t, rulespb.RuleGroupList{{User: "tenant-1", Namespace: "namespace", Name: "group"}}, groups)
 	require.Equal(t, stores, mockCache.CountStoreCalls())
-	require.Equal(t, fetches, mockCache.CountFetchCalls())
+	require.Equal(t, fetches+1, mockCache.CountFetchCalls())
+	require.Equal(t, iterations, baseBucket.iterations)
 }
